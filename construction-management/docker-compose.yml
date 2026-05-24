@@ -1,0 +1,92 @@
+version: '3.8'
+
+services:
+  # PostgreSQL с PostGIS для геоданных
+  db:
+    image: postgis/postgis:15-3.3
+    container_name: construction_db
+    environment:
+      POSTGRES_USER: construction_user
+      POSTGRES_PASSWORD: construction_pass
+      POSTGRES_DB: construction_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - construction_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U construction_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis для кэширования и очередей
+  redis:
+    image: redis:7-alpine
+    container_name: construction_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - construction_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI бэкенд
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: construction_backend
+    environment:
+      DATABASE_URL: postgresql://construction_user:construction_pass@db:5432/construction_db
+      REDIS_URL: redis://redis:6379
+      SECRET_KEY: your-secret-key-change-in-production
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - ./backend/app:/app/app
+      - uploads:/app/uploads
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - construction_network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # React фронтенд с Vite
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: construction_frontend
+    environment:
+      VITE_API_URL: http://localhost:8000
+      VITE_YANDEX_MAPS_API_KEY: your-yandex-maps-api-key
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/public:/app/public
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - construction_network
+    command: npm run dev -- --host 0.0.0.0
+
+networks:
+  construction_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  uploads:
